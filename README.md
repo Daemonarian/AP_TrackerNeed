@@ -18,7 +18,7 @@ to search for the items required to reach the named location or
 
 to search for the items required for go mode.
 
-Supports exact names, case-insensitive substrings, and fuzzy matching. The solver determines the minimal set(s) of additional progression items required to bring the target location into logic, identifying strict bottlenecks as well as alternative `OR` paths.
+Supports exact names, case-insensitive substrings, and fuzzy matching. The solver makes a best-effort attempt to discover required items, as well as possible minimal combinations of items that allow for reaching the specified locations or go mode. Any items listed as "required" are definitely required regardless of whatever other items you may collect later. Any additional options presented after that do not necessarily represent all possible combinations needed in order to reach the location. Merely a sample of some of the minimal item combinations that suffice.
 
 ## Installation
 
