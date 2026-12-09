@@ -14,11 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Package tracker_why.apworld
-        run: zip -r tracker_why.apworld tracker_why/
+      - name: Package tracker_need.apworld
+        run: zip -r tracker_need.apworld tracker_need/
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: tracker_why.apworld
+          files: tracker_need.apworld
           generate_release_notes: true

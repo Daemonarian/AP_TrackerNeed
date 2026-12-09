@@ -1,0 +1,3 @@
+[submodule "external/UniversalTracker"]
+	path = external/UniversalTracker
+	url = https://github.com/FarisTheAncient/Archipelago.git
