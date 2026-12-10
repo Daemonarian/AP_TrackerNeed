@@ -1,7 +1,7 @@
 {
   "game": "Universal Tracker Need Addon",
   "authors": ["Daemonarian"],
-  "version": 2,
+  "version": 3,
   "compatible_version": 7,
   "minimum_ap_version": "0.6.2"
 }
