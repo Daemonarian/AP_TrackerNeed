@@ -221,7 +221,7 @@ def find_minimal_items_for_location(
     assert all(count >= 0 for count in uncollected_items.values())
 
     if not can_reach_with_items(uncollected_items):
-        yield f"{location_name} is UNREACHABLE even with all remaining progression items in the pool (check may be disabled by YAML options or locked behind an unfulfilled condition)."
+        yield f"{location_name} is UNREACHABLE even with all remaining progression items in the pool (location may be disabled by YAML options or locked behind an unfulfilled condition)."
         return
 
     # determine which items are mandatory
