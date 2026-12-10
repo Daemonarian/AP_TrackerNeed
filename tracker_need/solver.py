@@ -2,15 +2,60 @@ from __future__ import annotations
 
 import difflib
 
-from collections import Counter, deque
+from collections import Counter
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from BaseClasses import CollectionRule, CollectionState, Item, Location, MultiWorld
     from worlds.tracker.TrackerClient import TrackerGameContext
 
-MAX_BFS_EVALUATIONS = 10000
-MAX_SOLUTIONS_TO_RETURN = 5
+MAX_BFS_SEARCH_DEPTH = 5
+
+def _iter_multisubsets(counts: Counter[str], size: int | None = None) -> Iterable[Counter[str]]:
+    """
+    Iterate over all sub-multisets of the multiset counts. When size is
+    specified, only iterate over sub-multisets of the specified size. Otherwise
+    iterates over all sub-multisets in order of size ascending.
+
+    Args:
+        counts: The multiset.
+        size: The size of the sub-multisets or None for all sizes.
+    """
+
+    counts = Counter({k: v for k, v in counts.items() if v > 0})
+    max_size = sum(counts.values())
+
+    # when size is not specified, iterate over all possible sizes in
+    # increasing order
+
+    if size is None:
+        for size in range(max_size + 1):
+            yield from _iter_multisubsets(counts, size)
+        return
+
+    # handle the base case
+
+    if size < 0 or max_size < size:
+        return
+
+    if size == 0:
+        yield Counter()
+
+    # pick a "first" element
+
+    elements = sorted(counts.keys())
+    for element in elements:
+        # produce sub-multisubset of all elements that follow
+
+        remaining_counts = Counter({k: v if element < k else (0 if k < element else v - 1) for k, v in counts.items()})
+
+        # generate multisubsets from the remainder and append our chosen "first" element
+
+        for sub_counts in _iter_multisubsets(remaining_counts, size - 1):
+            sub_counts[element] += 1
+            yield sub_counts
 
 def _resolve_location(
     multiworld: MultiWorld,
@@ -69,93 +114,32 @@ def _resolve_location(
 
     return None, fuzzy_matches
 
-def _get_uncollected_progression_pool(
-    state: CollectionState,
-    multiworld: MultiWorld,
-    player_id: int
-) -> dict[str, list[Item]]:
-    """
-    Find all uncollected progression items for a player.
-
-    Args:
-        state: The current collection state of tehe multiworld.
-        multiworld: The generated Archipelago multiworld instance.
-        player_id: The slot ID of the target player.
-
-    Returns:
-        A dictionary mapping item names to a list of Item instances
-        that remain uncollected in the multiworld.
-    """
-
-    all_prog_items: dict[str, list[Item]] = {}
-    for item in multiworld.get_items():
-        if item.player == player_id and item.advancement and item.code is not None:
-            state.prog_items
-            all_prog_items.setdefault(item.name, []).append(item)
-
-    uncollected_by_name: dict[str, list[Item]] = {}
-    player_prog_counts = state.prog_items[player_id]
-
-    for name, items in all_prog_items.items():
-        already_have = player_prog_counts.get(name, 0)
-        if already_have < len(items):
-            uncollected_by_name[name] = items[already_have:]
-
-    return uncollected_by_name
-
-def _can_reach_with_items(
-    base_state: CollectionState,
-    can_reach: CollectionRule,
-    item_pool: dict[str, list[Item]],
-    counts: dict[str, int],
-) -> bool:
-    """
-    Test if the given collection rule is satisfied by collecting the given items.
-
-    Clones base_state, adds the specified item counts, sweeps events, and tests reachability.
-
-    Args:
-        base_state: The current collection state.
-        can_reach: The collection rule to satisfy.
-        item_pool: A mapping from item names to lists of progression item instances.
-        counts: A mapping from item names to the number of that item to add to inventory.
-
-    Returns:
-        True if the collection rule is satisfied by collecting the specified items, false otherwise.
-    """
-
-    test_state = base_state.copy()
-    for name, count in counts.items():
-        items = item_pool[name]
-        for i in range(count):
-            test_state.collect(items[i], prevent_sweep=True)
-    test_state.sweep_for_events()
-    return can_reach(test_state)
-
-def _format_item_counts(counts: dict[str, int]) -> str:
+def _format_combo(combo: dict[str, int]) -> str:
     """
     Format item counts in a human-readable fashion.
 
     Args:
-        counts: A mapping from item names to counts.
+        combo: A mapping from item names to counts.
 
     Returns:
         A human readable representation of counts.
     """
 
     parts = []
-    for name in sorted(counts.keys()):
-        cnt = counts[name]
-        if cnt == 1:
+    for name in sorted(combo.keys()):
+        count = combo[name]
+        if count <= 0:
+            continue
+        if count == 1:
             parts.append(name)
         else:
-            parts.append(f"{cnt}x {name}")
+            parts.append(f"{count}x {name}")
     return ", ".join(parts) if parts else "None"
 
 def find_minimal_items_for_location(
     ctx: TrackerGameContext,
     location_name: str = "",
-) -> list[str]:
+) -> Iterable[str]:
     r"""
     Find the minimal sets of items needed to reach a location or goal.
 
@@ -179,8 +163,10 @@ def find_minimal_items_for_location(
         if location is None:
             if len(suggestions) > 0:
                 suggestions_str = ", ".join(f"'{s}'" for s in suggestions)
-                return [f"Location '{location_name}' not found. Did you mean: {suggestions_str}"]
-            return [f"Location '{location_name}' not found."]
+                yield f"Location '{location_name}' not found. Did you mean: {suggestions_str}"
+                return
+            yield f"Location '{location_name}' not found."
+            return
         location_name = f"Location [{location.name}]"
         can_reach = location.can_reach
 
@@ -189,134 +175,148 @@ def find_minimal_items_for_location(
     # check if already reachable in Universal Tracker's state
 
     if can_reach(base_state):
-        return [f"{location_name} is already in-logic!"]
+        yield f"{location_name} is already in-logic!"
+        return
 
-    # ensure it is reachable with ALL remaining progression items
+    # efficient wrapper reachability tester
+
+    # keep a cache of one item instance per item name
+    _item_cache: dict[str, Item] = {}
+    for item in multiworld.get_items():
+        if item.player == player_id and item.code is not None and item.advancement and item.name not in _item_cache:
+            _item_cache[item.name] = item
+
+    # local event locations to sweep through for advancements when testing reachability
+    _event_locations = tuple(
+        loc for loc in multiworld.get_locations()
+        if loc.player == player_id and loc.address is None and loc.item is not None and loc.item.advancement
+    )
+
+    def can_reach_with_items(combo: dict[str, int]) -> bool:
+        """Test if the target is reachable from the current state if the following items are collected."""
+
+        state = base_state.copy()
+
+        for name, count in combo.items():
+            if count <= 0:
+                continue
+            item = _item_cache[name]
+            for _ in range(count):
+                state.collect(item, prevent_sweep=True)
+
+        state.sweep_for_advancements(_event_locations)
+
+        return can_reach(state)
+
+    # ensure target is reachable with ALL remaining progression items
     
-    uncollected_item_pool = _get_uncollected_progression_pool(base_state, multiworld, player_id)
-    all_counts = {name: len(items) for name, items in uncollected_item_pool.items()}
-    if not _can_reach_with_items(base_state, can_reach, uncollected_item_pool, all_counts):
-        return [f"{location_name} is UNREACHABLE even with all remaining progression items in the pool (check may be disabled by YAML options or locked behind an unfulfilled condition)."]
+    all_items = Counter(
+        item.name
+        for item in multiworld.get_items()
+        if item.player == player_id and item.code is not None and item.advancement
+    )
+
+    collected_items = base_state.prog_items[player_id]
+    uncollected_items = all_items - collected_items
+    assert all(count >= 0 for count in uncollected_items.values())
+
+    if not can_reach_with_items(uncollected_items):
+        yield f"{location_name} is UNREACHABLE even with all remaining progression items in the pool (check may be disabled by YAML options or locked behind an unfulfilled condition)."
+        return
 
     # determine which items are mandatory
 
-    mandatory_counts: dict[str, int] = {}
-    for name, items in uncollected_item_pool.items():
-        total_copies = len(items)
-        test_counts = dict(all_counts)
-        del test_counts[name]
+    mandatory_items: Counter[str] = Counter()
+    for name, count in uncollected_items.items():
+        # binary search for required count of this item
+        min_count, max_count = 0, count
+        while min_count < max_count:
+            curr_count = (min_count + max_count) // 2
+            test_items = Counter(uncollected_items)
+            test_items[name] = curr_count
+            if can_reach_with_items(test_items):
+                max_count = curr_count
+            else:
+                min_count = curr_count + 1
 
-        if _can_reach_with_items(base_state, can_reach, uncollected_item_pool, test_counts):
-            continue
-    
-        # item is strictly mandatory, determine exact mandatory count
+        assert min_count == max_count
+        assert 0 <= min_count and min_count <= count
+        mandatory_items[name] = min_count
 
-        req_copies = total_copies
-        for k in range(1, total_copies):
-            test_counts[name] = k
-            if _can_reach_with_items(base_state, can_reach, uncollected_item_pool, test_counts):
-                req_copies = k
-                break
-        mandatory_counts[name] = req_copies
-
-    has_mandatory_items = sum(mandatory_counts.values()) > 0
-
-    output_lines: list[str] = []
-    if has_mandatory_items:
-        output_lines.append(f"{location_name} requires: {_format_item_counts(mandatory_counts)}")
+    mandatory_item_count = sum(mandatory_items.values())
+    if mandatory_item_count > 0:
+        yield f"{location_name} requires: {_format_combo(mandatory_items)}"
 
     # add all mandatory items to the base_state
 
-    for name, count in mandatory_counts.items():
-        items = uncollected_item_pool[name]
-        for i in range(count):
-            base_state.collect(items[i], prevent_sweep=True)
+    for name, count in mandatory_items.items():
+        if count <= 0:
+            continue
+        item = _item_cache[name]
+        for _ in range(count):
+            base_state.collect(item, prevent_sweep=True)
 
-    base_state.sweep_for_events()
+    base_state.sweep_for_advancements(_event_locations)
 
-    # determine remaining item pool
-
-    remaining_item_pool: dict[str, list[Item]] = {}
-    for name, items in uncollected_item_pool.items():
-        mandatory_count = mandatory_counts.get(name, 0)
-        if mandatory_count < len(items):
-            remaining_item_pool[name] = items[mandatory_count:]
+    collected_items = base_state.prog_items[player_id]
+    uncollected_items = all_items - collected_items
+    assert all(count >= 0 for count in uncollected_items.values())
 
     # BFS over remaining candidates
 
-    remaining_names = sorted(remaining_item_pool.keys())
-    queue: deque[Counter[str]] = deque([Counter()])
-    solutions: list[Counter[str]] = []
-    evaluations = 0
-    found_depth: int | None = None
-    while queue and evaluations < MAX_BFS_EVALUATIONS:
-        current_combo = queue.popleft()
-        current_depth = sum(current_combo.values())
-
-        # check if all min-depth solutions have been found
-        # assume that combos are visited in order of increasing depth
-
-        if found_depth is not None and current_depth > found_depth:
+    max_combo_size = MAX_BFS_SEARCH_DEPTH
+    satisfying_combos: list[Counter[str]] = []
+    for combo in _iter_multisubsets(uncollected_items):
+        combo_size = sum(combo.values())
+        if max_combo_size < combo_size:
             break
 
-        # test if reachable with current combo
-
-        evaluations += 1
-        if _can_reach_with_items(base_state, can_reach, remaining_item_pool, current_combo):
-            solutions.append(current_combo)
-            if found_depth is None:
-                found_depth = current_depth
-            if len(solutions) >= MAX_SOLUTIONS_TO_RETURN:
-                break
-
-        # no need to evaluate next combos when a solution has already been found
-
-        if found_depth is not None:
+        if not can_reach_with_items(combo):
             continue
-
-        # determine next combos
-
-        last_name = max(current_combo.keys(), default=None)
-        for name in remaining_names:
-            # ensure each next combo is generated exactly once by only
-            # adding names to the end of the list
-            if last_name is not None and name < last_name:
-                continue
-
-            if current_combo[name] >= len(remaining_item_pool[name]):
-                continue
-
-            next_combo = current_combo.copy()
-            next_combo[name] += 1
-            
-            queue.append(next_combo)
+        
+        satisfying_combos.append(combo)
+        max_combo_size = combo_size
 
     # format BFS solutions if found
 
-    if len(solutions) > 0:
-        if len(solutions) != 1 or sum(solutions[0].values()) != 0:
-            output_lines.append(f"{location_name} can be reached with one of the following combinations of items:")
-            for idx, sol in enumerate(solutions, 1):
-                combo = dict(Counter(mandatory_counts) + sol)
-                output_lines.append(f"  Option {idx}: {_format_item_counts(combo)}")
-            output_lines.append(f"Note that these options do not necessarily cover all possible combinations of items that will allow you to reach {location_name}. They are just a sample of some of the smallest sets of items that suffice.")
-        return output_lines
+    if len(satisfying_combos) > 0:
+        if len(satisfying_combos) == 1 and sum(satisfying_combos[0].values()) == 0:
+            yield f"{location_name} can be reached once all required items are obtained."
+            return
+
+        if mandatory_item_count > 0:
+            yield f"{location_name} can be reached with the required items above plus one of the following combinations of additional items:"
+        else:
+            yield f"{location_name} can be reached with one of the following combinations of items:"
+
+        for idx, combo in enumerate(satisfying_combos, 1):
+            yield f"  Option {idx}: {_format_combo(combo)}"
+
+        yield f"These options may not cover all possible combinations of items that will allow you to reach {location_name}. They are only the smallest combinations that will suffice."
+
+        return
 
     # graceful fallback -> Greedy Reverse-Deletion from FullState
 
-    greedy_counts = {name: len(items) for name, items in remaining_item_pool.items()}
-    for name in remaining_names:
-        while greedy_counts.get(name, 0) > 0:
-            greedy_counts[name] -= 1
-            if greedy_counts[name] == 0:
-                del greedy_counts[name]
+    yield f"{location_name} is deep in logic; falling back to reverse-pruning."
 
-            if not _can_reach_with_items(base_state, can_reach, remaining_item_pool, greedy_counts):
-                greedy_counts[name] = greedy_counts.get(name, 0) + 1
+    greedy_combo = Counter(uncollected_items)
+    for name, count in uncollected_items.items():
+        if count <= 0:
+            continue
+        
+        while greedy_combo[name] > 0:
+            greedy_combo[name] -= 1
+
+            if not can_reach_with_items(greedy_combo):
+                greedy_combo[name] += 1
                 break
 
-    greedy_combo = dict(Counter(mandatory_counts) + Counter(greedy_counts))
-    output_lines.append(f"{location_name} is deep in logic; falling back to reverse-pruning.")
-    output_lines.append(f"{location_name} can be reached with: {_format_item_counts(greedy_combo)}")
-    output_lines.append(f"Note that there may be other combinations that will allow you to reach {location_name}. This is just one example.")
-    return output_lines
+    if mandatory_item_count > 0:
+        yield f"{location_name} can be reached with the required items above plus: {_format_combo(greedy_combo)}"
+    else:
+        yield f"{location_name} can be reached with: {_format_combo(greedy_combo)}"
+
+    yield f"This combination may not be the only combination that will allow you to reach {location_name}. This is just one possible combination."
+
+    return

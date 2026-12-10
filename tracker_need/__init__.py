@@ -44,12 +44,8 @@ def need(self: TrackerCommandProcessor, location: str = "") -> None:
     assert struct.state
 
     try:
-        messages = find_minimal_items_for_location(
-            self.ctx,
-            location,
-        )
-        for msg in messages:
-            logger.info(msg)
+        for message in find_minimal_items_for_location(self.ctx, location):
+            logger.info(message)
     except Exception as exc:
         logger.exception("Error while running /need solver:")
         logger.error(f"Error evaluating location logic: {exc}")
