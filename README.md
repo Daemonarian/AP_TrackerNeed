@@ -4,21 +4,16 @@ An addon `.apworld` for [Universal Tracker](https://github.com/FarisTheAncient/A
 
 ## Usage
 
-While connected to a room in Universal Tracker, run:
+While connected to a slot in Universal Tracker, run `/need` or `/need <location>` to search for what items your still need in order to reach the goal or the specified location.
+This can be quite useful for finding out what items for which you should hint in order to reach a location that has been hinted in your game, especially when you are unfamiliar with the game.
+It should be noted that due to limitations, the `/need` command will not display all possible combinations of items, but only the smallest combinations.
+However, when an item is listed as "required", you can be assured that there is no way to reach that location without finding that item.
 
-```text
-/need <location_name>
-```
+You can also run `/why` or `/why <location>` to search for what items you recieved that made the goal or the specified location reachable.
+Like for `/need`, `/why` will not display all possible combinations of items, but the first received combination of items that made the location reachable.
+This can be useful for figuring out how you are expected to reach the location.
 
-to search for the items required to reach the named location or
-
-```text
-/need
-```
-
-to search for the items required for go mode.
-
-Supports exact names, case-insensitive substrings, and fuzzy matching. The solver makes a best-effort attempt to discover required items, as well as possible minimal combinations of items that allow for reaching the specified locations or go mode. Any items listed as "required" are definitely required regardless of whatever other items you may collect later. Any additional options presented after that do not necessarily represent all possible combinations needed in order to reach the location. Merely a sample of some of the minimal item combinations that suffice.
+Both commands support specifying locations by full name, case-insensitive substrings, and fuzzy matching.
 
 ## Installation
 
