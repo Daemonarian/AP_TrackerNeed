@@ -134,7 +134,7 @@ def resolve_location(
     query_lower = query.lower()
     matches = [ location for location in locations if location.name.lower() == query_lower ]
     if len(matches) == 1:
-        return matches
+        return matches[0]
     if len(matches) > 1:
         raise LocationNotFoundNeedTrackerError(ctx, query, matches[:MAX_SUGGESTIONS])
 
