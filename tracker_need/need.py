@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .utils import resolve_location, format_combo
+from .utils import assert_tracker_ready, format_combo, resolve_collection_rule
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
     from BaseClasses import Item
     from worlds.tracker.TrackerClient import TrackerGameContext
+
+    from .utils import NeedTrackerCommandContext
 
 MAX_BFS_SEARCH_DEPTH = 5
 
@@ -57,11 +59,11 @@ def _iter_multisubsets(counts: Counter[str], size: int | None = None) -> Iterabl
             sub_counts[element] += 1
             yield sub_counts
 
-def find_minimal_items_for_location(
-    ctx: TrackerGameContext,
-    location_name: str = "",
-) -> Iterable[str]:
-    r"""
+def need(
+    context: NeedTrackerCommandContext,
+    location: str = "",
+) -> None:
+    """
     Find the minimal sets of items needed to reach a location or goal.
 
     Args:
@@ -72,79 +74,55 @@ def find_minimal_items_for_location(
         A list of messages to show to the user.
     """
 
-    tracker_core = ctx.tracker_core
-    multiworld = tracker_core.multiworld
-    player_id = tracker_core.player_id
+    ctx = context.processor.ctx
+    assert_tracker_ready(ctx)
+    rule = resolve_collection_rule(ctx, location)
 
-    if location_name == "":
-        location_name = "Goal"
-        can_reach = ctx.tracker_core.multiworld.completion_condition[ctx.tracker_core.player_id]
-    else:
-        location, suggestions = resolve_location(multiworld, player_id, location_name)
-        if location is None:
-            if len(suggestions) > 0:
-                suggestions_str = ", ".join(f"'{s}'" for s in suggestions)
-                yield f"Location '{location_name}' not found. Did you mean: {suggestions_str}"
-                return
-            yield f"Location '{location_name}' not found."
-            return
-        location_name = f"Location [{location.name}]"
-        can_reach = location.can_reach
+    # check if already reachable
 
     base_state = ctx.updateTracker().state.copy()
-
-    # check if already reachable in Universal Tracker's state
-
-    if can_reach(base_state):
-        yield f"{location_name} is already in-logic!"
+    if rule.rule(base_state):
+        context.print_json([
+            *rule.name_packets,
+            { "type": "text", "text": " is already in-logic!" } ])
         return
 
     # efficient wrapper reachability tester
 
-
-
-    # keep a cache of one item instance per item name
-    _item_cache: dict[str, Item] = {}
-    for item in multiworld.get_items():
-        if item.player == player_id and item.code is not None and item.advancement and item.name not in _item_cache:
-            _item_cache[item.name] = item
-
     # local event locations to sweep through for advancements when testing reachability
-    _event_locations = tuple(
-        loc for loc in multiworld.get_locations(player_id)
-        if loc.address is None and loc.item is not None and loc.item.advancement
-    )
+    event_locations = tuple(
+        loc for loc in ctx.tracker_core.multiworld.get_locations(ctx.tracker_core.player_id)
+        if loc.address is None and loc.item is not None and loc.item.advancement )
 
-    def can_reach_with_items(combo: dict[str, int]) -> bool:
+    base_state.sweep_for_advancements(event_locations)
+
+    def combo_rule(combo: dict[str, int]) -> bool:
         """Test if the target is reachable from the current state if the following items are collected."""
-
         state = base_state.copy()
-
         for name, count in combo.items():
             if count <= 0:
                 continue
-            item = _item_cache[name]
+            item = ctx.tracker_core.multiworld.create_item(name, ctx.tracker_core.player_id)
             for _ in range(count):
                 state.collect(item, prevent_sweep=True)
-
-        state.sweep_for_advancements(_event_locations)
-
-        return can_reach(state)
+        state.sweep_for_advancements(event_locations)
+        return rule.rule(state)
 
     # ensure target is reachable with ALL remaining progression items
     
     all_items = Counter(
         item.name
-        for item in multiworld.get_items()
-        if item.player == player_id and item.code is not None and item.advancement
-    )
+        for item in ctx.tracker_core.multiworld.get_items()
+        if item.player == ctx.tracker_core.player_id and item.code is not None and item.advancement )
 
-    collected_items = base_state.prog_items[player_id]
+    collected_items = base_state.prog_items[ctx.tracker_core.player_id]
     uncollected_items = all_items - collected_items
     assert all(count >= 0 for count in uncollected_items.values())
 
-    if not can_reach_with_items(uncollected_items):
-        yield f"{location_name} is UNREACHABLE even with all remaining progression items in the pool (location may be disabled by YAML options or locked behind an unfulfilled condition)."
+    if not combo_rule(uncollected_items):
+        context.print_json([
+            *rule.name_packets,
+            { "type": "text", "text": " is not reachable even with all remaining progression items in the pool (location may be disabled by YAML options or locked behind an unfulfilled condition)." } ])
         return
 
     # determine which items are mandatory
@@ -157,7 +135,7 @@ def find_minimal_items_for_location(
             curr_count = (min_count + max_count) // 2
             test_items = Counter(uncollected_items)
             test_items[name] = curr_count
-            if can_reach_with_items(test_items):
+            if combo_rule(test_items):
                 max_count = curr_count
             else:
                 min_count = curr_count + 1
@@ -168,20 +146,22 @@ def find_minimal_items_for_location(
 
     mandatory_item_count = sum(mandatory_items.values())
     if mandatory_item_count > 0:
-        yield f"{location_name} requires: {format_combo(mandatory_items)}"
+        context.print_json([
+            *rule.name_packets,
+            { "type": "text", "text": " requires: " },
+            *format_combo(ctx, mandatory_items) ])
 
     # add all mandatory items to the base_state
 
     for name, count in mandatory_items.items():
         if count <= 0:
             continue
-        item = _item_cache[name]
+        item = ctx.tracker_core.multiworld.create_item(name, ctx.tracker_core.player_id)
         for _ in range(count):
             base_state.collect(item, prevent_sweep=True)
+    base_state.sweep_for_advancements(event_locations)
 
-    base_state.sweep_for_advancements(_event_locations)
-
-    collected_items = base_state.prog_items[player_id]
+    collected_items = base_state.prog_items[ctx.tracker_core.player_id]
     uncollected_items = all_items - collected_items
     assert all(count >= 0 for count in uncollected_items.values())
 
@@ -193,10 +173,8 @@ def find_minimal_items_for_location(
         combo_size = sum(combo.values())
         if max_combo_size < combo_size:
             break
-
-        if not can_reach_with_items(combo):
+        if not combo_rule(combo):
             continue
-        
         satisfying_combos.append(combo)
         max_combo_size = combo_size
 
@@ -204,42 +182,60 @@ def find_minimal_items_for_location(
 
     if len(satisfying_combos) > 0:
         if len(satisfying_combos) == 1 and sum(satisfying_combos[0].values()) == 0:
-            yield f"{location_name} can be reached once all required items are obtained."
+            context.print_json([
+                *rule.name_packets,
+                { "type": "text", "text": " can be reached once all required items are obtained." } ])
             return
 
         if mandatory_item_count > 0:
-            yield f"{location_name} can be reached with the required items above plus one of the following combinations of additional items:"
+            context.print_json([
+                *rule.name_packets,
+                { "type": "text", "text": " can be reached with the required items above plus one of the following combinations of additional items:" } ])
         else:
-            yield f"{location_name} can be reached with one of the following combinations of items:"
+            context.print_json([
+                *rule.name_packets,
+                { "type": "text", "text": " can be reached with one of the following combinations of items:" } ])
 
         for idx, combo in enumerate(satisfying_combos, 1):
-            yield f"  Option {idx}: {format_combo(combo)}"
+            context.print_json([
+                { "type": "text", "text": f"  Option {idx}: " },
+                *format_combo(ctx, combo) ])
 
-        yield f"These options may not cover all possible combinations of items that will allow you to reach {location_name}. They are only the smallest combinations that will suffice."
+        context.print_json([
+            { "type": "text", "text": "These options may not cover all possible combinations of items that will allow you to reach " },
+            *rule.name_packets,
+            { "type": "text", "text": ". They are only the smallest combinations that will suffice." } ])
 
         return
 
     # graceful fallback -> Greedy Reverse-Deletion from FullState
 
-    yield f"{location_name} is deep in logic; falling back to reverse-pruning."
+    context.print_json([
+        *rule.name_packets,
+        { "type": "text", "text": " is deep in logic; falling back to reverse-pruning." } ])
 
     greedy_combo = Counter(uncollected_items)
     for name, count in uncollected_items.items():
         if count <= 0:
             continue
-        
         while greedy_combo[name] > 0:
             greedy_combo[name] -= 1
-
-            if not can_reach_with_items(greedy_combo):
+            if not combo_rule(greedy_combo):
                 greedy_combo[name] += 1
                 break
 
     if mandatory_item_count > 0:
-        yield f"{location_name} can be reached with the required items above plus: {format_combo(greedy_combo)}"
+        context.print_json([
+            *rule.name_packets,
+            { "type": "text", "text": " can be reached with the required items above plus: " },
+            *format_combo(ctx, greedy_combo) ])
     else:
-        yield f"{location_name} can be reached with: {format_combo(greedy_combo)}"
+        context.print_json([
+            *rule.name_packets,
+            { "type": "text", "text": " can be reached with: " },
+            *format_combo(ctx, greedy_combo) ])
 
-    yield f"This combination may not be the only combination that will allow you to reach {location_name}. This is just one possible combination."
-
-    return
+    context.print_json([
+        { "type": "text", "text": "This combination may not be the only combination that will allow you to reach " },
+        *rule.name_packets,
+        { "type": "text", "text": ". This is just one possible combination." } ])
