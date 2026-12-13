@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-import difflib
-
 from collections import Counter
+
+from .utils import resolve_location, format_combo
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from BaseClasses import CollectionRule, CollectionState, Item, Location, MultiWorld
+    from BaseClasses import Item
     from worlds.tracker.TrackerClient import TrackerGameContext
 
 MAX_BFS_SEARCH_DEPTH = 5
@@ -57,85 +57,6 @@ def _iter_multisubsets(counts: Counter[str], size: int | None = None) -> Iterabl
             sub_counts[element] += 1
             yield sub_counts
 
-def _resolve_location(
-    multiworld: MultiWorld,
-    player_id: int,
-    query: str
-) -> tuple[Location | None, list[str]]:
-    """
-    Finds a location by name.
-
-    If an exact location cannot be determined, recommends suggestions for
-    similar location names.
-
-    Args:
-        multiworld: The generated Archipelago multiworld instance.
-        player_id: The slot ID of the target player.
-        query: A location name to search for.
-
-    Returns:
-        A location if a single match could be found or None, and a list of
-        location names that are close to the query.
-    """
-
-    player_locations = multiworld.get_locations(player_id)
-    loc_by_name = {
-        loc.name: loc for loc in player_locations if loc.address is not None
-    }
-
-    # Exact match
-
-    if query in loc_by_name:
-        return loc_by_name[query], []
-
-    # Case-insensitive exact match
-
-    query_lower = query.lower()
-    for name, loc in loc_by_name.items():
-        if name.lower() == query_lower:
-            return loc, []
-
-    # Substring Match
-
-    substring_matches = [name for name in loc_by_name if query_lower in name.lower()]
-    if len(substring_matches) == 1:
-        return loc_by_name[substring_matches[0]], []
-    if len(substring_matches) > 1:
-        return None, substring_matches[:8]
-
-    # Fuzzy Match
-
-    fuzzy_matches = difflib.get_close_matches(
-        query,
-        list(loc_by_name.keys()),
-        n=5,
-        cutoff=0.45
-    )
-
-    return None, fuzzy_matches
-
-def _format_combo(combo: dict[str, int]) -> str:
-    """
-    Format item counts in a human-readable fashion.
-
-    Args:
-        combo: A mapping from item names to counts.
-
-    Returns:
-        A human readable representation of counts.
-    """
-
-    parts = []
-    for name in sorted(combo.keys()):
-        count = combo[name]
-        if count <= 0:
-            continue
-        if count == 1:
-            parts.append(name)
-        else:
-            parts.append(f"{count}x {name}")
-    return ", ".join(parts) if parts else "None"
-
 def find_minimal_items_for_location(
     ctx: TrackerGameContext,
     location_name: str = "",
@@ -159,7 +80,7 @@ def find_minimal_items_for_location(
         location_name = "Goal"
         can_reach = ctx.tracker_core.multiworld.completion_condition[ctx.tracker_core.player_id]
     else:
-        location, suggestions = _resolve_location(multiworld, player_id, location_name)
+        location, suggestions = resolve_location(multiworld, player_id, location_name)
         if location is None:
             if len(suggestions) > 0:
                 suggestions_str = ", ".join(f"'{s}'" for s in suggestions)
@@ -180,6 +101,8 @@ def find_minimal_items_for_location(
 
     # efficient wrapper reachability tester
 
+
+
     # keep a cache of one item instance per item name
     _item_cache: dict[str, Item] = {}
     for item in multiworld.get_items():
@@ -188,8 +111,8 @@ def find_minimal_items_for_location(
 
     # local event locations to sweep through for advancements when testing reachability
     _event_locations = tuple(
-        loc for loc in multiworld.get_locations()
-        if loc.player == player_id and loc.address is None and loc.item is not None and loc.item.advancement
+        loc for loc in multiworld.get_locations(player_id)
+        if loc.address is None and loc.item is not None and loc.item.advancement
     )
 
     def can_reach_with_items(combo: dict[str, int]) -> bool:
@@ -245,7 +168,7 @@ def find_minimal_items_for_location(
 
     mandatory_item_count = sum(mandatory_items.values())
     if mandatory_item_count > 0:
-        yield f"{location_name} requires: {_format_combo(mandatory_items)}"
+        yield f"{location_name} requires: {format_combo(mandatory_items)}"
 
     # add all mandatory items to the base_state
 
@@ -290,7 +213,7 @@ def find_minimal_items_for_location(
             yield f"{location_name} can be reached with one of the following combinations of items:"
 
         for idx, combo in enumerate(satisfying_combos, 1):
-            yield f"  Option {idx}: {_format_combo(combo)}"
+            yield f"  Option {idx}: {format_combo(combo)}"
 
         yield f"These options may not cover all possible combinations of items that will allow you to reach {location_name}. They are only the smallest combinations that will suffice."
 
@@ -313,9 +236,9 @@ def find_minimal_items_for_location(
                 break
 
     if mandatory_item_count > 0:
-        yield f"{location_name} can be reached with the required items above plus: {_format_combo(greedy_combo)}"
+        yield f"{location_name} can be reached with the required items above plus: {format_combo(greedy_combo)}"
     else:
-        yield f"{location_name} can be reached with: {_format_combo(greedy_combo)}"
+        yield f"{location_name} can be reached with: {format_combo(greedy_combo)}"
 
     yield f"This combination may not be the only combination that will allow you to reach {location_name}. This is just one possible combination."
 
